@@ -1,12 +1,14 @@
 /* Ampumapäiväkirja – service worker: sovellus toimii täysin offline-tilassa. */
-const CACHE = 'ampumapaivakirja-v1.0.0';
+const CACHE = 'ampumapaivakirja-v1.1.0';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './charts.js',
+  './geo.js',
   './app.js',
   './manifest.json',
+  './docs/tekoaly-tuontiohje.md',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/maskable-512.png',

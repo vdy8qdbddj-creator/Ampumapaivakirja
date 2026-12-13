@@ -3,8 +3,9 @@
   'use strict';
 
   const STORAGE_KEY = 'ampumapaivakirja';
-  const DATA_VERSION = 1;
-  const APP_VERSION = '1.0.0';
+  const DATA_VERSION = 2;
+  const APP_VERSION = '1.1.0';
+  const NEAR_RANGE_KM = 25;
 
   // ---------------------------------------------------------------------------
   // Vakiot
@@ -68,7 +69,10 @@
     cart: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M8 12h8"/>',
     edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
     sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z"/>',
-    file: '<path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5"/>'
+    file: '<path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5"/>',
+    pin: '<path d="M12 21s6.5-5.2 6.5-10.2A6.5 6.5 0 0 0 5.5 10.8C5.5 15.8 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.2"/>',
+    weather: '<path d="M8.5 17.5h9.2a3.8 3.8 0 0 0 .4-7.6 5.2 5.2 0 0 0-9.9-1.2A3.6 3.6 0 0 0 8.5 17.5z"/><path d="M8 20.5h2M12 20.5h2M16 20.5h1.5"/>',
+    range: '<circle cx="12" cy="12" r="8"/><path d="M12 4v3M12 17v3M4 12h3M17 12h3"/><circle cx="12" cy="12" r="2" fill="currentColor"/>'
   };
 
   // ---------------------------------------------------------------------------
@@ -123,19 +127,22 @@
   // Tietovarasto (localStorage, versioitu)
   // ---------------------------------------------------------------------------
   function emptyData() {
-    return { version: DATA_VERSION, weapons: [], ammo: [], entries: [], purchases: [], drillTemplates: [], updatedAt: null };
+    return { version: DATA_VERSION, weapons: [], ammo: [], entries: [], purchases: [], drillTemplates: [], ranges: [], updatedAt: null };
   }
 
   function migrate(raw) {
     const base = emptyData();
     if (!raw || typeof raw !== 'object') return base;
     const out = { ...base, ...raw };
-    for (const k of ['weapons', 'ammo', 'entries', 'purchases', 'drillTemplates']) {
+    for (const k of ['weapons', 'ammo', 'entries', 'purchases', 'drillTemplates', 'ranges']) {
       if (!Array.isArray(out[k])) out[k] = [];
     }
-    // Tulevat versiot: if (raw.version < 2) { ... }
     out.version = DATA_VERSION;
     out.entries.forEach((e) => { if (!Array.isArray(e.drills)) e.drills = []; });
+    out.ranges.forEach((r) => {
+      if (r.lat != null) r.lat = Number(r.lat);
+      if (r.lon != null) r.lon = Number(r.lon);
+    });
     return out;
   }
 
@@ -162,9 +169,12 @@
 
   const findWeapon = (id) => db.weapons.find((w) => w.id === id);
   const findAmmo = (id) => db.ammo.find((a) => a.id === id);
+  const findRange = (id) => db.ranges.find((r) => r.id === id);
   const weaponName = (id) => (id ? (findWeapon(id)?.name || 'Poistettu ase') : '');
   const ammoName = (id) => (id ? (findAmmo(id)?.name || 'Poistettu patruuna') : '');
+  const rangeName = (id) => (id ? (findRange(id)?.name || 'Poistettu rata') : '');
   const firesRounds = (e) => e.type === 'training' || e.type === 'match';
+  const activeRanges = () => db.ranges.filter((r) => !r.archived);
 
   function sortedEntries() {
     return db.entries.slice().sort((a, b) => (b.date === a.date ? String(b.createdAt || '').localeCompare(String(a.createdAt || '')) : b.date.localeCompare(a.date)));
@@ -216,7 +226,7 @@
     armory: { seg: 'weapons', showArchived: false },
     stats: { period: 'year', matchDisc: '', matchDiv: '', matchWeapon: '', drill: '', drillMetric: 'time', roundsBin: 'auto' },
     exp: { type: '', from: '', to: '', notes: true, selected: new Set() },
-    imp: { match: null, ammo: null }
+    imp: { match: null, ammo: null, diary: null }
   };
 
   // ---------------------------------------------------------------------------
@@ -284,10 +294,15 @@
     document.body.classList.remove('sheet-open');
     sheetCtx = null;
   }
-  function saveSheet() {
-    if (!sheetCtx || !sheetCtx.onSave) return;
-    const res = sheetCtx.onSave($('#sheet-form'));
-    if (res !== false) closeSheet();
+  async function saveSheet() {
+    if (!sheetCtx || !sheetCtx.onSave || sheetCtx.saving) return;
+    sheetCtx.saving = true;
+    try {
+      const res = await sheetCtx.onSave($('#sheet-form'));
+      if (res !== false) closeSheet();
+    } finally {
+      if (sheetCtx) sheetCtx.saving = false;
+    }
   }
   function invalid(form, name, msg) {
     const el = form.elements[name];
@@ -439,13 +454,15 @@
       end = `<div class="big">${fmtInt(e.rounds)}</div><div class="unit">laukausta</div>`;
       if (e.drills?.length) sub = e.drills.map(drillSummary).join(' · ');
       else if (e.notes) sub = e.notes;
+      if (e.weather && AmpumaGeo.weatherLabel(e.weather)) sub = [sub, AmpumaGeo.weatherLabel(e.weather)].filter(Boolean).join(' · ');
     } else if (e.type === 'match') {
       title = e.name || 'Kilpailu';
       meta.push(`${e.discipline || ''}${e.division ? ' ' + e.division : ''}`.trim());
       if (e.level) meta.push(e.level);
+      if (e.location) meta.push(e.location);
       end = e.percent != null ? `<div class="big">${fmtDec(e.percent, 2)} %</div><div class="unit">${e.place ? `${e.place}${e.competitors ? ' / ' + e.competitors : ''}` : 'tulos'}</div>`
         : `<div class="big">${fmtInt(e.rounds)}</div><div class="unit">laukausta</div>`;
-      sub = [weaponName(e.weaponId), e.notes].filter(Boolean).join(' · ');
+      sub = [weaponName(e.weaponId), e.notes, e.weather ? AmpumaGeo.weatherLabel(e.weather) : ''].filter(Boolean).join(' · ');
     } else {
       title = e.topic ? `Kuiva · ${e.topic}` : 'Kuivaharjoittelu';
       if (e.weaponId) meta.push(weaponName(e.weaponId));
@@ -545,9 +562,7 @@
       body += fieldDiv('Laji', radioSeg('discipline', TRAINING_DISCIPLINES, e.discipline || 'IPSC'));
       body += weaponAmmoFields(e);
       body += roundsField(e.rounds);
-      const locs = recentLocations();
-      body += field('Rata / paikka', `<input type="text" name="location" list="dl-loc" value="${esc(e.location || '')}" placeholder="esim. Hyvinkään ampumarata">${datalist('dl-loc', locs)}`);
-      if (locs.length) body += `<div class="chips" style="margin:-8px 0 14px">${locs.slice(0, 5).map((l) => `<button type="button" class="chip" data-act="set-field" data-name="location" data-v="${esc(l)}">${esc(l)}</button>`).join('')}</div>`;
+      body += locationWeatherFields(e);
       body += `<div class="field"><span class="label">Mitatut vakioharjoitteet (drillit)</span><div class="drills" id="drills"></div>
         <div class="drill-add">
           <select id="drill-pick" aria-label="Valitse harjoite">${drillPickOptions()}</select>
@@ -569,6 +584,7 @@
       </div>`;
       body += weaponAmmoFields(e);
       body += roundsField(e.rounds);
+      body += locationWeatherFields(e, { optionalPlace: true });
     } else {
       body += `<div class="field"><span class="label">Kesto (min)</span><input type="text" inputmode="numeric" name="duration" value="${esc(e.duration ?? '')}" placeholder="15">${quickNums('duration', [5, 10, 15, 30])}</div>`;
       body += field('Ase', `<select name="weaponId">${weaponOptions(e.weaponId)}</select>`);
@@ -586,10 +602,185 @@
       title: isEdit ? `Muokkaa: ${t.label}` : opts.copy ? `Kopio: ${t.label}` : `Uusi ${t.label.toLowerCase()}`,
       body,
       footer,
-      ctx: { kind: 'entry', type, id: isEdit ? e.id : null, drills, entry: isEdit ? entry : null },
+      ctx: {
+        kind: 'entry', type, id: isEdit ? e.id : null, drills,
+        entry: isEdit ? entry : null,
+        geo: e.geo ? { ...e.geo } : null,
+        weather: e.weather ? { ...e.weather } : null,
+        askedLocation: !!(e.geo || e.rangeId || opts.copy)
+      },
       onSave: (form) => saveEntryFromForm(form),
-      onMount: () => renderDrills()
+      onMount: () => { renderDrills(); updateLocStatus(); }
     });
+  }
+
+  function rangeOptions(selected, empty = '— Ei tallennettua rataa —') {
+    const list = db.ranges.filter((r) => !r.archived || r.id === selected);
+    return options(list.map((r) => ({
+      v: r.id,
+      l: `${r.name}${r.lat != null ? '' : ' (ei koordinaatteja)'}${r.archived ? ' – arkistoitu' : ''}`
+    })), selected, empty);
+  }
+
+  function locationWeatherFields(e, { optionalPlace = false } = {}) {
+    const locs = recentLocations();
+    const weatherTxt = e.weather ? AmpumaGeo.weatherLabel(e.weather) : '';
+    return `
+      <div class="loc-panel" id="loc-panel">
+        <span class="label">Ampumarata & sijainti</span>
+        ${field('Tallennettu rata', `<select name="rangeId" data-act-change="range-pick">${rangeOptions(e.rangeId)}</select>`)}
+        ${field(optionalPlace ? 'Paikka (vapaaehtoinen)' : 'Rata / paikka', `<input type="text" name="location" list="dl-loc" value="${esc(e.location || '')}" placeholder="esim. Hyvinkään ampumarata">${datalist('dl-loc', uniq([...locs, ...activeRanges().map((r) => r.name)]))}`)}
+        ${locs.length ? `<div class="chips" style="margin:-4px 0 10px">${locs.slice(0, 5).map((l) => `<button type="button" class="chip" data-act="set-field" data-name="location" data-v="${esc(l)}">${esc(l)}</button>`).join('')}</div>` : ''}
+        <div class="btn-row" style="margin-top:0">
+          <button type="button" class="btn" data-act="use-location">${icon('pin', 'sm')} Käytä sijaintiani</button>
+          <button type="button" class="btn" data-act="fetch-weather">${icon('weather', 'sm')} Hae sää</button>
+        </div>
+        <div class="loc-status" id="loc-status"></div>
+        <div id="nearby-ranges" class="nearby-list"></div>
+        <div id="weather-view">${weatherTxt ? `<div class="weather-pill">${icon('weather', 'sm')}<span>${esc(weatherTxt)}</span></div>` : ''}</div>
+        <input type="hidden" name="geoLat" value="${esc(e.geo?.lat ?? '')}">
+        <input type="hidden" name="geoLon" value="${esc(e.geo?.lon ?? '')}">
+        <input type="hidden" name="geoAcc" value="${esc(e.geo?.accuracy ?? '')}">
+        <input type="hidden" name="wxTemp" value="${esc(numInput(e.weather?.tempC))}">
+        <input type="hidden" name="wxWind" value="${esc(numInput(e.weather?.windMs))}">
+        <input type="hidden" name="wxDir" value="${esc(e.weather?.windDir ?? '')}">
+        <input type="hidden" name="wxAt" value="${esc(e.weather?.fetchedAt || '')}">
+        <input type="hidden" name="wxSrc" value="${esc(e.weather?.source || '')}">
+        <p class="faint tiny" style="margin:8px 2px 0">Sijainti kysytään tallentaessa, jos et ole vielä jakanut sitä. Sää haetaan Open-Meteosta (lämpö + tuuli).</p>
+      </div>`;
+  }
+
+  function updateLocStatus() {
+    const el = $('#loc-status');
+    if (!el || !sheetCtx) return;
+    const form = $('#sheet-form');
+    const g = sheetCtx.geo;
+    const parts = [];
+    if (g && g.lat != null) {
+      parts.push(`Sijainti: ${Number(g.lat).toFixed(5)}, ${Number(g.lon).toFixed(5)}`);
+      if (g.accuracy) parts.push(`±${Math.round(g.accuracy)} m`);
+    }
+    const rid = form?.elements.rangeId?.value;
+    if (rid && findRange(rid)) parts.push(`Rata: ${findRange(rid).name}`);
+    el.innerHTML = parts.length ? `<strong>${esc(parts.join(' · '))}</strong>` : 'Sijaintia ei ole vielä liitetty.';
+    const wv = $('#weather-view');
+    if (wv) {
+      const label = AmpumaGeo.weatherLabel(sheetCtx.weather);
+      wv.innerHTML = label ? `<div class="weather-pill">${icon('weather', 'sm')}<span>${esc(label)}</span></div>` : '';
+    }
+  }
+
+  function writeGeoToForm(geo) {
+    const form = $('#sheet-form');
+    if (!form) return;
+    form.elements.geoLat.value = geo?.lat ?? '';
+    form.elements.geoLon.value = geo?.lon ?? '';
+    form.elements.geoAcc.value = geo?.accuracy ?? '';
+    sheetCtx.geo = geo ? { ...geo } : null;
+  }
+
+  function writeWeatherToForm(w) {
+    const form = $('#sheet-form');
+    if (!form) return;
+    form.elements.wxTemp.value = w?.tempC != null ? String(w.tempC).replace('.', ',') : '';
+    form.elements.wxWind.value = w?.windMs != null ? String(w.windMs).replace('.', ',') : '';
+    form.elements.wxDir.value = w?.windDir ?? '';
+    form.elements.wxAt.value = w?.fetchedAt || '';
+    form.elements.wxSrc.value = w?.source || '';
+    sheetCtx.weather = w ? { ...w } : null;
+    updateLocStatus();
+  }
+
+  function applyRangeToForm(range, { setLocation = true } = {}) {
+    const form = $('#sheet-form');
+    if (!form || !range) return;
+    form.elements.rangeId.value = range.id;
+    if (setLocation) form.elements.location.value = range.name;
+    if (range.lat != null && range.lon != null) {
+      writeGeoToForm({ lat: range.lat, lon: range.lon, accuracy: null, fromRange: true });
+    }
+    updateLocStatus();
+  }
+
+  async function useCurrentLocation({ askWeather = true } = {}) {
+    const form = $('#sheet-form');
+    if (!form || !sheetCtx) return false;
+    const panel = $('#loc-panel');
+    panel?.classList.add('busy');
+    try {
+      toast('Haetaan sijaintia…');
+      const pos = await AmpumaGeo.getPosition();
+      writeGeoToForm(pos);
+      sheetCtx.askedLocation = true;
+      updateLocStatus();
+
+      const nearby = AmpumaGeo.nearestRanges(pos, db.ranges, { maxKm: NEAR_RANGE_KM, limit: 5 });
+      const host = $('#nearby-ranges');
+      if (host) {
+        host.innerHTML = nearby.length
+          ? nearby.map(({ range, km }) => `<button type="button" class="nearby-item" data-act="pick-nearby" data-id="${esc(range.id)}"><span>${esc(range.name)}</span><span class="km">${esc(AmpumaGeo.fmtKm(km))}</span></button>`).join('')
+            + `<button type="button" class="btn small" style="margin-top:4px" data-act="save-as-range">${icon('plus', 'sm')} Tallenna tämä paikka uutena ratana</button>`
+          : `<p class="faint small" style="margin:4px 0">Ei tallennettuja ratoja ${NEAR_RANGE_KM} km säteellä.</p>
+             <button type="button" class="btn small" data-act="save-as-range">${icon('plus', 'sm')} Tallenna tämä paikka uutena ratana</button>`;
+      }
+
+      if (nearby[0] && nearby[0].km <= 8) {
+        const top = nearby[0];
+        const use = await confirmDialog({
+          title: 'Lähin ampumarata',
+          text: `${top.range.name}\nEtäisyys noin ${AmpumaGeo.fmtKm(top.km)}.\n\nKäytetäänkö tätä rataa kirjauksessa?`,
+          ok: 'Käytä',
+          cancel: 'Ei'
+        });
+        if (use) applyRangeToForm(top.range);
+      }
+
+      if (askWeather) {
+        const date = form.elements.date?.value || todayISO();
+        await fetchWeatherForForm(pos.lat, pos.lon, date);
+      } else {
+        toast('Sijainti liitetty');
+      }
+      return true;
+    } catch (err) {
+      toast(err.message || 'Sijaintia ei saatu.', true);
+      return false;
+    } finally {
+      panel?.classList.remove('busy');
+      updateLocStatus();
+    }
+  }
+
+  async function fetchWeatherForForm(lat, lon, date) {
+    try {
+      toast('Haetaan säätä…');
+      const w = await AmpumaGeo.fetchWeather(lat, lon, date);
+      writeWeatherToForm(w);
+      toast(`Sää: ${AmpumaGeo.weatherLabel(w)}`);
+      return w;
+    } catch (err) {
+      toast(err.message || 'Säätä ei saatu (tarvitaan netti).', true);
+      return null;
+    }
+  }
+
+  async function ensureLocationOnSave(form, type) {
+    if (type !== 'training' && type !== 'match') return true;
+    if (sheetCtx.askedLocation) return true;
+    if (sheetCtx.geo || form.elements.rangeId?.value || form.elements.geoLat?.value) {
+      sheetCtx.askedLocation = true;
+      return true;
+    }
+    const ask = await confirmDialog({
+      title: 'Liitetäänkö sijainti?',
+      text: 'Sijainnin perusteella ehdotetaan lähintä tallennettua ampumarataa ja haetaan sää (lämpö + tuuli). Voit ohittaa.',
+      ok: 'Kysy sijainti',
+      cancel: 'Ohita'
+    });
+    sheetCtx.askedLocation = true;
+    if (!ask) return true;
+    await useCurrentLocation({ askWeather: true });
+    return true;
   }
 
   function weaponAmmoFields(e) {
@@ -630,12 +821,14 @@
       </div>`).join('') : '<p class="faint small" style="margin:0 2px 10px">Ei harjoitteita. Valitse pohja ja paina Lisää.</p>';
   }
 
-  function saveEntryFromForm(form) {
+  async function saveEntryFromForm(form) {
     const fd = new FormData(form);
     const g = (k) => (fd.get(k) ?? '').toString().trim();
     const type = g('type');
     const date = g('date');
     if (!parseFlexDate(date)) return invalid(form, 'date', 'Anna päivämäärä.');
+
+    await ensureLocationOnSave(form, type);
 
     const e = { type, date, notes: g('notes'), weaponId: g('weaponId') };
     if (type === 'training' || type === 'match') {
@@ -644,9 +837,25 @@
       const r = g('rounds');
       e.rounds = r === '' ? 0 : parseIntSafe(r);
       if (e.rounds == null || e.rounds < 0) return invalid(form, 'rounds', 'Laukausmäärän pitää olla positiivinen luku.');
+      e.location = g('location');
+      e.rangeId = g('rangeId') || null;
+      if (e.rangeId && !e.location && findRange(e.rangeId)) e.location = findRange(e.rangeId).name;
+      const lat = parseNum(g('geoLat'));
+      const lon = parseNum(g('geoLon'));
+      e.geo = (lat != null && lon != null) ? { lat, lon, accuracy: parseNum(g('geoAcc')) } : (sheetCtx.geo || null);
+      const tempC = parseNum(g('wxTemp'));
+      const windMs = parseNum(g('wxWind'));
+      if (tempC != null || windMs != null || sheetCtx.weather) {
+        e.weather = {
+          tempC: tempC ?? sheetCtx.weather?.tempC ?? null,
+          windMs: windMs ?? sheetCtx.weather?.windMs ?? null,
+          windDir: parseIntSafe(g('wxDir')) ?? sheetCtx.weather?.windDir ?? null,
+          fetchedAt: g('wxAt') || sheetCtx.weather?.fetchedAt || null,
+          source: g('wxSrc') || sheetCtx.weather?.source || null
+        };
+      } else e.weather = null;
     }
     if (type === 'training') {
-      e.location = g('location');
       e.drills = sheetCtx.drills
         .map((d) => ({ name: d.name, time: parseNum(d.time), points: parseNum(d.points), hf: parseNum(d.hf), distance: parseNum(d.distance) }))
         .filter((d) => d.name);
@@ -713,14 +922,21 @@
     const a = ui.armory;
     const nW = db.weapons.filter((w) => !w.archived).length;
     const nA = db.ammo.filter((x) => !x.archived).length;
+    const nR = db.ranges.filter((r) => !r.archived).length;
+    const addAct = a.seg === 'weapons' ? 'new-weapon' : a.seg === 'ammo' ? 'new-ammo' : 'new-range';
+    const addLabel = a.seg === 'weapons' ? 'Lisää ase' : a.seg === 'ammo' ? 'Lisää patruuna' : 'Lisää rata';
     return `
       <header class="page-head">
         <div><p class="eyebrow">Kalusto & inventaario</p><h1>Asekaappi</h1></div>
-        <button type="button" class="icon-btn on" data-act="${a.seg === 'weapons' ? 'new-weapon' : 'new-ammo'}" aria-label="${a.seg === 'weapons' ? 'Lisää ase' : 'Lisää patruuna'}">${icon('plus')}</button>
+        <button type="button" class="icon-btn on" data-act="${addAct}" aria-label="${addLabel}">${icon('plus')}</button>
       </header>
-      ${seg('armory-seg', [{ v: 'weapons', l: `Aseet (${nW})` }, { v: 'ammo', l: `Patruunat (${nA})` }], a.seg)}
+      ${seg('armory-seg', [
+        { v: 'weapons', l: `Aseet (${nW})` },
+        { v: 'ammo', l: `Patruunat (${nA})` },
+        { v: 'ranges', l: `Radat (${nR})` }
+      ], a.seg)}
       <div style="height:14px"></div>
-      ${a.seg === 'weapons' ? weaponList() : ammoList()}
+      ${a.seg === 'weapons' ? weaponList() : a.seg === 'ammo' ? ammoList() : rangeList()}
     `;
   }
 
@@ -782,6 +998,77 @@
         </div>
       </div>`;
     }).join('') + archivedToggle(archived);
+  }
+
+  function rangeList() {
+    const list = db.ranges.filter((r) => ui.armory.showArchived || !r.archived);
+    const archived = db.ranges.filter((r) => r.archived).length;
+    if (!db.ranges.length) {
+      return `<div class="card empty">${icon('range')}<h3>Ei vielä ampumaratoja</h3><p>Tallenna käyttämäsi radat. Kirjauksen yhteydessä sijainti ehdottaa lähintä rataa ja hakee sään.</p><button type="button" class="btn primary" data-act="new-range">${icon('plus', 'sm')} Lisää rata</button></div>`;
+    }
+    const sorted = list.slice().sort((x, y) => (x.archived - y.archived) || x.name.localeCompare(y.name, 'fi'));
+    return sorted.map((r) => {
+      const used = db.entries.filter((e) => e.rangeId === r.id || (!e.rangeId && e.location && norm(e.location) === norm(r.name))).length;
+      const last = db.entries.filter((e) => e.rangeId === r.id || (!e.rangeId && e.location && norm(e.location) === norm(r.name)))
+        .reduce((m, e) => (e.date > m ? e.date : m), '');
+      return `<div class="card item-card" data-act="edit-range" data-id="${esc(r.id)}" role="button" tabindex="0">
+        <div class="item-head">
+          <span class="bubble neutral">${icon('range')}</span>
+          <div class="row-main">
+            <div class="row-title">${esc(r.name)}${r.archived ? '<span class="tag">arkistoitu</span>' : ''}${r.sample ? '<span class="tag purple">esim.</span>' : ''}</div>
+            <div class="row-meta">${r.lat != null ? `${Number(r.lat).toFixed(4)}, ${Number(r.lon).toFixed(4)}` : 'Ei koordinaatteja'}${r.notes ? ' · ' + esc(r.notes) : ''}</div>
+          </div>
+          ${icon('chevron', 'sm chev')}
+        </div>
+        <div class="kv">
+          <div><b>${fmtInt(used)}</b><span>kirjausta</span></div>
+          <div><b>${last ? fmtDate(last) : '–'}</b><span>viimeksi</span></div>
+          <div><b>${r.lat != null ? 'GPS' : '—'}</b><span>koordinaatit</span></div>
+        </div>
+      </div>`;
+    }).join('') + archivedToggle(archived);
+  }
+
+  function openRangeSheet(r, preset = null) {
+    const isEdit = !!(r && r.id);
+    r = r || { name: preset?.name || '', lat: preset?.lat ?? null, lon: preset?.lon ?? null, notes: '' };
+    const body = `
+      ${field('Nimi', `<input type="text" name="name" value="${esc(r.name || '')}" placeholder="esim. Hyvinkään ampumarata" required>`)}
+      <div class="grid-2">
+        ${field('Leveysaste (lat)', `<input type="text" inputmode="decimal" name="lat" value="${esc(numInput(r.lat))}" placeholder="60,6308">`)}
+        ${field('Pituusaste (lon)', `<input type="text" inputmode="decimal" name="lon" value="${esc(numInput(r.lon))}" placeholder="24,8586">`)}
+      </div>
+      <div class="btn-row" style="margin-top:-4px">
+        <button type="button" class="btn small" data-act="range-fill-gps">${icon('pin', 'sm')} Täytä nykyisellä sijainnilla</button>
+      </div>
+      ${field('Muistiinpanot', `<textarea name="notes" rows="2" placeholder="esim. rataosuus, porttikoodi">${esc(r.notes || '')}</textarea>`)}
+      <p class="faint small">Koordinaatit mahdollistavat lähimmän radan ehdotuksen ja sään haun kirjauksessa.</p>
+    `;
+    const footer = isEdit ? `
+      <button type="button" class="btn" data-act="range-archive">${icon('archive', 'sm')} ${r.archived ? 'Palauta' : 'Arkistoi'}</button>
+      <button type="button" class="btn danger" data-act="range-delete">${icon('trash', 'sm')} Poista</button>` : '';
+    openSheet({
+      title: isEdit ? 'Muokkaa rataa' : 'Uusi ampumarata',
+      body, footer,
+      ctx: { kind: 'range', id: isEdit ? r.id : null },
+      onSave: (form) => {
+        const fd = new FormData(form);
+        const g = (k) => (fd.get(k) ?? '').toString().trim();
+        const name = g('name');
+        if (!name) return invalid(form, 'name', 'Anna radalle nimi.');
+        let lat = g('lat') === '' ? null : parseNum(g('lat'));
+        let lon = g('lon') === '' ? null : parseNum(g('lon'));
+        if ((lat == null) !== (lon == null)) return invalid(form, lat == null ? 'lat' : 'lon', 'Anna sekä leveys- että pituusaste, tai jätä molemmat tyhjiksi.');
+        if (lat != null && (lat < -90 || lat > 90 || lon < -180 || lon > 180)) return invalid(form, 'lat', 'Koordinaatit eivät ole kelvollisia.');
+        const data = { name, lat, lon, notes: g('notes') };
+        if (isEdit) Object.assign(findRange(r.id), data, { updatedAt: new Date().toISOString() });
+        else db.ranges.push({ id: uid(), ...data, archived: false, createdAt: new Date().toISOString() });
+        saveData();
+        toast(isEdit ? 'Rata päivitetty' : 'Rata lisätty');
+        render();
+        return true;
+      }
+    });
   }
 
   function openWeaponSheet(w) {
@@ -1230,7 +1517,7 @@
 
   function viewExport() {
     const ex = ui.exp;
-    const hasSample = db.entries.some((e) => e.sample) || db.weapons.some((w) => w.sample) || db.ammo.some((a) => a.sample);
+    const hasSample = db.entries.some((e) => e.sample) || db.weapons.some((w) => w.sample) || db.ammo.some((a) => a.sample) || db.ranges.some((r) => r.sample);
     let bytes = 0;
     try { bytes = (localStorage.getItem(STORAGE_KEY) || '').length * 2; } catch (e) { /* ei saatavilla */ }
     return `
@@ -1267,6 +1554,24 @@
         </div>
       </div>
 
+      <div class="card" id="imp-diary">
+        <h3>Tekoälytuonti (vanha päiväkirja)</h3>
+        <p class="muted small">Muunna omat vanhat päiväkirjat millä tahansa tekoälyllä JSON-muotoon ohjeen mukaan, ja tuo tulos tähän. Ohje on myös repossa: <code>docs/tekoaly-tuontiohje.md</code>.</p>
+        <div class="btn-row">
+          <button type="button" class="btn" data-act="ai-prompt-copy">${icon('clipboard', 'sm')} Kopioi tekoälyohje</button>
+          <button type="button" class="btn" data-act="ai-prompt-open">${icon('file', 'sm')} Avaa ohje</button>
+        </div>
+        <div class="btn-row">
+          <label class="btn file-btn primary">${icon('upload', 'sm')} Tuo tekoälyn JSON<input type="file" accept=".json,application/json,text/plain" data-file="ai-import"></label>
+        </div>
+        <details class="paste"${ui.imp.diary?.pasted ? ' open' : ''}>
+          <summary>…tai liitä JSON tähän</summary>
+          <textarea class="code" id="imp-text-diary" rows="6" placeholder='{"format":"ampumapaivakirja-import","version":2,"entries":[…]}'>${esc(ui.imp.diary?.pasted || '')}</textarea>
+          <button type="button" class="btn small" style="margin-top:8px" data-act="imp-parse" data-kind="diary">Esikatsele</button>
+        </details>
+        <div id="imp-preview-diary">${importPreview('diary')}</div>
+      </div>
+
       <div class="card">
         <h3>CSV-vienti</h3>
         <p class="muted small">Puolipiste-eroteltu CSV, avautuu suoraan Excelissä ja Numbersissa.</p>
@@ -1297,7 +1602,7 @@
         <h3>Tietoja</h3>
         <ul class="info-list">
           <li><span>Kirjauksia</span><span class="num">${fmtInt(db.entries.length)}</span></li>
-          <li><span>Aseita / patruunoita</span><span class="num">${fmtInt(db.weapons.length)} / ${fmtInt(db.ammo.length)}</span></li>
+          <li><span>Aseita / patruunoita / ratoja</span><span class="num">${fmtInt(db.weapons.length)} / ${fmtInt(db.ammo.length)} / ${fmtInt(db.ranges.length)}</span></li>
           <li><span>Tallennettu tila</span><span class="num">${fmtDec(bytes / 1024, 0)} kt</span></li>
           <li><span>Tietorakenteen versio</span><span class="num">${DATA_VERSION}</span></li>
           <li><span>Sovelluksen versio</span><span class="num">${APP_VERSION}</span></li>
@@ -1403,6 +1708,7 @@
         if (e.ammoId) L.push(`- Patruuna: ${ammoName(e.ammoId)}`);
         L.push(`- Laukaukset: ${fmtInt(e.rounds)}`);
         if (e.location) L.push(`- Paikka: ${e.location}`);
+        if (e.weather && AmpumaGeo.weatherLabel(e.weather)) L.push(`- Sää: ${AmpumaGeo.weatherLabel(e.weather)}`);
         if (e.drills?.length) {
           L.push('- Mitatut harjoitteet:');
           e.drills.forEach((d) => {
@@ -1422,6 +1728,8 @@
         if (e.weaponId) L.push(`- Ase: ${weaponName(e.weaponId)}`);
         if (e.ammoId) L.push(`- Patruuna: ${ammoName(e.ammoId)}`);
         if (e.rounds) L.push(`- Laukaukset: ${fmtInt(e.rounds)}`);
+        if (e.location) L.push(`- Paikka: ${e.location}`);
+        if (e.weather && AmpumaGeo.weatherLabel(e.weather)) L.push(`- Sää: ${AmpumaGeo.weatherLabel(e.weather)}`);
       } else {
         L.push(`### ${fmtDate(e.date)} – Kuivaharjoittelu`);
         L.push(`- Kesto: ${fmtInt(e.duration)} min`);
@@ -1648,10 +1956,108 @@
     });
   }
 
+  function stripJsonFences(text) {
+    let s = String(text || '').trim();
+    const m = s.match(/^```(?:json)?\s*([\s\S]*?)```$/i);
+    if (m) s = m[1].trim();
+    return s;
+  }
+
+  const AI_PROMPT_TEXT = `Olet tiedonmuunnin. Muunna käyttäjän vanhat ampumapäiväkirjat Ampumapäiväkirja-sovelluksen tuontimuotoon. Palauta VAIN yksi kelvollinen JSON-objekti (ei markdown-aitoja, ei selitystä).
+
+Säännöt:
+- Kieli: suomi kenttien sisällössä (nimet, muistiinpanot).
+- Päivämäärät ISO-muodossa YYYY-MM-DD (esim. 2024-06-15).
+- Käytä desimaalipisteitä numeroissa (78.45), ei pilkkuja.
+- Älä keksi kilpailuja, laukausmääriä tai tuloksia. Jos tieto puuttuu, jätä kenttä pois tai null.
+- Yhdistä samannimiset aseet ja patruunat (yksi id per uniikki nimi).
+- Tyypit: "training" = ratatreeni, "match" = kilpailu, "dry" = kuivaharjoittelu.
+- Ratatreenissä location = ampumaradan / paikan nimi. Jos tiedät koordinaatit, lisää ranges[].
+- Kuivaharjoittelussa ei rounds-kenttää; duration on minuutteja.
+- Hit Factor = points / time, jos molemmat tiedossa ja hf puuttuu.
+
+JSON-skeema (esimerkki):
+{
+  "format": "ampumapaivakirja-import",
+  "version": 2,
+  "weapons": [{ "id": "w1", "name": "CZ Shadow 2", "caliber": "9x19", "type": "Pistooli", "baseRounds": 0, "notes": "" }],
+  "ammo": [{ "id": "a1", "name": "Sellier & Bellot 9mm FMJ", "caliber": "9x19", "bullet": "124 gr FMJ", "stock": null, "notes": "" }],
+  "ranges": [{ "id": "r1", "name": "Hyvinkään ampumarata", "lat": 60.6308, "lon": 24.8586, "notes": "" }],
+  "entries": [
+    { "type": "training", "date": "2024-06-15", "discipline": "IPSC", "weaponId": "w1", "ammoId": "a1", "rounds": 200, "location": "Hyvinkään ampumarata", "rangeId": "r1", "notes": "", "drills": [{ "name": "Bill Drill", "time": 2.35, "points": 30, "hf": 12.766, "distance": 7 }] },
+    { "type": "match", "date": "2024-08-03", "name": "Hyvinkää Open", "discipline": "IPSC", "division": "Production", "level": "Level I", "weaponId": "w1", "ammoId": "a1", "percent": 78.45, "place": 12, "competitors": 48, "rounds": 180, "notes": "" },
+    { "type": "dry", "date": "2024-09-01", "duration": 20, "weaponId": "w1", "topic": "Vedot", "notes": "" }
+  ],
+  "purchases": [{ "date": "2024-05-01", "ammoId": "a1", "qty": 1000, "note": "Asekauppa" }]
+}
+
+Sallitut arvot:
+- weapon.type: Pistooli | Kivääri | Haulikko | PCC | Muu
+- training.discipline: SRA | IPSC | Muu
+- match.discipline: IPSC | SRA
+- match.level: Level I | Level II | Level III | Kansallinen | Muu
+
+Aloita muunnos, kun käyttäjä liittää lähdeaineiston. Täysi ohje: docs/tekoaly-tuontiohje.md`;
+
+  function analyzeDiaryImport(text) {
+    let data;
+    try { data = JSON.parse(stripJsonFences(text)); } catch (e) { throw new Error('JSON ei ole kelvollista.'); }
+    if (!data || typeof data !== 'object') throw new Error('Tuontitiedosto on tyhjä.');
+    // Hyväksy myös täysi varmuuskopio / import-skeema.
+    if (data.format && data.format !== 'ampumapaivakirja-import' && !Array.isArray(data.entries)) {
+      throw new Error('Tiedoston format-kentän pitäisi olla "ampumapaivakirja-import".');
+    }
+    if (!Array.isArray(data.entries)) throw new Error('Tiedostosta puuttuu entries-taulukko.');
+    const weapons = Array.isArray(data.weapons) ? data.weapons : [];
+    const ammo = Array.isArray(data.ammo) ? data.ammo : [];
+    const ranges = Array.isArray(data.ranges) ? data.ranges : [];
+    const purchases = Array.isArray(data.purchases) ? data.purchases : [];
+    const rows = [];
+    data.entries.forEach((e, i) => {
+      const line = i + 1;
+      if (!e || typeof e !== 'object') { rows.push({ ok: false, line, error: 'Rivi ei ole objekti' }); return; }
+      const date = parseFlexDate(e.date);
+      if (!date) { rows.push({ ok: false, line, error: 'Virheellinen päivämäärä', raw: e }); return; }
+      const type = e.type === 'training' || e.type === 'match' || e.type === 'dry' ? e.type : null;
+      if (!type) { rows.push({ ok: false, line, error: 'Tyyppi ei ole training/match/dry', raw: e }); return; }
+      rows.push({
+        ok: true, line, type, date,
+        name: e.name || e.topic || e.location || TYPES[type].label,
+        discipline: e.discipline || '',
+        weapon: e.weaponId || e.weapon || '',
+        rounds: e.rounds ?? e.duration ?? '',
+        raw: e
+      });
+    });
+    return { data: { weapons, ammo, ranges, purchases, entries: data.entries }, rows };
+  }
+
   function importPreview(kind) {
     const st = ui.imp[kind];
     if (!st || !st.rows) return '';
     const rows = st.rows;
+    if (kind === 'diary') {
+      const ok = rows.filter((r) => r.ok).length;
+      const err = rows.length - ok;
+      const d = st.payload || {};
+      return `<div class="lbl" style="margin-top:14px">Esikatselu${st.fileName ? ': ' + esc(st.fileName) : ''}</div>
+        <p class="small" style="margin:4px 2px 0"><span class="ok-text">${ok} kirjausta</span>${err ? ` · <span class="danger-text">${err} virheellistä</span>` : ''}</p>
+        <ul class="info-list">
+          <li><span>Aseita tiedostossa</span><span>${fmtInt((d.weapons || []).length)}</span></li>
+          <li><span>Patruunoita</span><span>${fmtInt((d.ammo || []).length)}</span></li>
+          <li><span>Ampumaratoja</span><span>${fmtInt((d.ranges || []).length)}</span></li>
+          <li><span>Ostotapahtumia</span><span>${fmtInt((d.purchases || []).length)}</span></li>
+        </ul>
+        <div class="table-wrap"><table class="preview"><thead><tr><th>Päivä</th><th>Tyyppi</th><th>Nimi / paikka</th><th>Laji</th><th></th></tr></thead>
+          <tbody>${rows.slice(0, 200).map((r) => r.ok
+            ? `<tr><td>${esc(fmtDate(r.date))}</td><td>${esc(TYPES[r.type]?.label || r.type)}</td><td>${esc(r.name)}</td><td>${esc(r.discipline)}</td><td class="ok-text">OK</td></tr>`
+            : `<tr class="err"><td colspan="4">Rivi ${r.line}: ${esc(r.error)}</td><td></td></tr>`).join('')}
+        </tbody></table></div>
+        <div class="btn-row">
+          <button type="button" class="btn primary" data-act="imp-save" data-kind="diary" ${ok ? '' : 'disabled'}>Tuo ja yhdistä</button>
+          <button type="button" class="btn" data-act="imp-cancel" data-kind="diary">Peruuta</button>
+        </div>`;
+    }
     const ok = rows.filter((r) => r.status === 'ok').length;
     const err = rows.filter((r) => r.status === 'err').length;
     const skip = rows.filter((r) => r.status === 'skip').length;
@@ -1676,6 +2082,19 @@
   }
 
   function runImportParse(kind, text, fileName, pasted) {
+    if (kind === 'diary') {
+      try {
+        const analyzed = analyzeDiaryImport(text);
+        if (!analyzed.rows.length) { toast('Tuontitiedostosta ei löytynyt kirjauksia.', true); return; }
+        ui.imp.diary = { rows: analyzed.rows, payload: analyzed.data, fileName, pasted: pasted || '' };
+        $('#imp-preview-diary').innerHTML = importPreview('diary');
+        $('#imp-preview-diary').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        toast(`Esikatselu: ${analyzed.rows.filter((r) => r.ok).length} kirjausta`);
+      } catch (err) {
+        toast(err.message || 'Tuonnin esikatselu epäonnistui.', true);
+      }
+      return;
+    }
     const rows = kind === 'match' ? analyzeMatchCSV(text) : analyzeAmmoCSV(text);
     if (!rows.length) { toast('CSV-tiedostosta ei löytynyt rivejä.', true); return; }
     ui.imp[kind] = { rows, fileName, pasted: pasted || '' };
@@ -1683,7 +2102,102 @@
     $(`#imp-preview-${kind}`).scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
+  function mergeByName(list, incoming, keyFields, build) {
+    let added = 0;
+    const idMap = {};
+    (incoming || []).forEach((item) => {
+      if (!item) return;
+      const oldId = item.id;
+      let found = list.find((x) => keyFields.every((k) => norm(x[k]) === norm(item[k] || '')));
+      if (!found && oldId) found = list.find((x) => x.id === oldId);
+      if (found) {
+        if (oldId) idMap[oldId] = found.id;
+      } else {
+        const neu = build(item);
+        list.push(neu);
+        if (oldId) idMap[oldId] = neu.id;
+        added++;
+      }
+    });
+    return { added, idMap };
+  }
+
+  function saveDiaryImport() {
+    const st = ui.imp.diary;
+    if (!st?.payload) return;
+    const now = new Date().toISOString();
+    const p = st.payload;
+    const wMap = mergeByName(db.weapons, p.weapons, ['name'], (w) => ({
+      id: uid(), name: String(w.name || 'Ase').trim(), caliber: w.caliber || '', type: WEAPON_TYPES.includes(w.type) ? w.type : 'Muu',
+      baseRounds: Number(w.baseRounds) || 0, notes: w.notes || '', archived: false, createdAt: now, imported: true
+    }));
+    const aMap = mergeByName(db.ammo, p.ammo, ['name', 'caliber'], (a) => ({
+      id: uid(), name: String(a.name || 'Patruuna').trim(), caliber: a.caliber || '', bullet: a.bullet || '', notes: a.notes || '',
+      stock: a.stock == null || a.stock === '' ? null : Number(a.stock), archived: false, createdAt: now, imported: true
+    }));
+    const rMap = mergeByName(db.ranges, p.ranges, ['name'], (r) => ({
+      id: uid(), name: String(r.name || 'Rata').trim(), lat: r.lat == null ? null : Number(r.lat), lon: r.lon == null ? null : Number(r.lon),
+      notes: r.notes || '', archived: false, createdAt: now, imported: true
+    }));
+    let entriesAdded = 0;
+    st.rows.filter((r) => r.ok).forEach((row) => {
+      const e = row.raw || {};
+      const type = row.type;
+      const mapId = (map, id) => (id && map.idMap[id]) || id || '';
+      const weaponId = mapId(wMap, e.weaponId) || (e.weapon ? (db.weapons.find((x) => norm(x.name) === norm(e.weapon))?.id || '') : '');
+      const ammoId = mapId(aMap, e.ammoId) || '';
+      const rangeId = mapId(rMap, e.rangeId) || null;
+      const ne = {
+        id: uid(), type, date: row.date, notes: e.notes || '', weaponId, createdAt: now, updatedAt: now, imported: true, drills: []
+      };
+      if (type === 'training' || type === 'match') {
+        ne.discipline = e.discipline || '';
+        ne.ammoId = ammoId;
+        ne.rounds = Number(e.rounds) || 0;
+        ne.location = e.location || (rangeId ? rangeName(rangeId) : '');
+        ne.rangeId = rangeId;
+        if (e.geo && e.geo.lat != null) ne.geo = { lat: Number(e.geo.lat), lon: Number(e.geo.lon), accuracy: e.geo.accuracy ?? null };
+        if (e.weather) ne.weather = { tempC: e.weather.tempC ?? null, windMs: e.weather.windMs ?? null, windDir: e.weather.windDir ?? null, fetchedAt: e.weather.fetchedAt || null, source: e.weather.source || 'import' };
+      }
+      if (type === 'training') {
+        ne.drills = Array.isArray(e.drills) ? e.drills.map((d) => ({
+          name: d.name, time: d.time == null ? null : Number(d.time), points: d.points == null ? null : Number(d.points),
+          hf: d.hf == null ? null : Number(d.hf), distance: d.distance == null ? null : Number(d.distance)
+        })).filter((d) => d.name) : [];
+      }
+      if (type === 'match') {
+        ne.name = e.name || 'Kilpailu';
+        ne.division = e.division || '';
+        ne.level = e.level || '';
+        ne.percent = e.percent == null || e.percent === '' ? null : Number(e.percent);
+        ne.place = e.place == null || e.place === '' ? null : Number(e.place);
+        ne.competitors = e.competitors == null || e.competitors === '' ? null : Number(e.competitors);
+      }
+      if (type === 'dry') {
+        ne.duration = Number(e.duration) || 0;
+        ne.topic = e.topic || '';
+      }
+      applyStock(ne);
+      db.entries.push(ne);
+      entriesAdded++;
+    });
+    (p.purchases || []).forEach((pu) => {
+      const ammoId = (pu.ammoId && aMap.idMap[pu.ammoId]) || pu.ammoId;
+      if (!ammoId || !findAmmo(ammoId)) return;
+      const qty = Number(pu.qty) || 0;
+      if (qty <= 0) return;
+      const a = findAmmo(ammoId);
+      if (a.stock != null) a.stock += qty;
+      db.purchases.push({ id: uid(), ammoId, date: parseFlexDate(pu.date) || todayISO(), qty, note: pu.note || 'Tekoälytuonti', createdAt: now, imported: true });
+    });
+    saveData();
+    ui.imp.diary = null;
+    toast(`Tuotu ${entriesAdded} kirjausta · ${wMap.added} asetta · ${aMap.added} patruunaa · ${rMap.added} rataa`);
+    render();
+  }
+
   function saveImport(kind) {
+    if (kind === 'diary') { saveDiaryImport(); return; }
     const st = ui.imp[kind];
     if (!st) return;
     const rows = st.rows.filter((r) => r.status === 'ok');
@@ -1738,7 +2252,7 @@
     try { data = JSON.parse(text); } catch (e) { toast('Tiedosto ei ole kelvollista JSONia.', true); return; }
     if (!data || typeof data !== 'object' || !Array.isArray(data.entries)) { toast('Tiedosto ei ole Ampumapäiväkirjan varmuuskopio.', true); return; }
     const inc = migrate(data);
-    const summary = `${inc.entries.length} kirjausta, ${inc.weapons.length} asetta, ${inc.ammo.length} patruunaa`;
+    const summary = `${inc.entries.length} kirjausta, ${inc.weapons.length} asetta, ${inc.ammo.length} patruunaa, ${(inc.ranges || []).length} rataa`;
     const replace = await confirmDialog({
       title: 'Palauta varmuuskopio',
       text: `Varmuuskopiossa: ${summary}.\n\nYhdistä = lisää puuttuvat tiedot nykyisiin.\nKorvaa = poistaa nykyiset tiedot ja käyttää varmuuskopiota.`,
@@ -1748,19 +2262,19 @@
       const sure = await confirmDialog({ title: 'Korvataanko kaikki tiedot?', text: 'Nykyiset tiedot poistetaan pysyvästi.', ok: 'Korvaa', danger: true });
       if (!sure) return;
       delete inc.app; delete inc.exportedAt;
-      db = inc;
+      db = migrate(inc);
       saveData();
       toast(`Varmuuskopio palautettu (${summary})`);
     } else {
-      const merge = await confirmDialog({ title: 'Yhdistetäänkö tiedot?', text: 'Varmuuskopiosta lisätään ne kirjaukset, aseet ja patruunat, joita ei vielä ole.', ok: 'Yhdistä' });
+      const merge = await confirmDialog({ title: 'Yhdistetäänkö tiedot?', text: 'Varmuuskopiosta lisätään ne kirjaukset, aseet, patruunat ja radat, joita ei vielä ole.', ok: 'Yhdistä' });
       if (!merge) return;
       let added = 0;
-      for (const k of ['weapons', 'ammo', 'entries', 'purchases']) {
+      for (const k of ['weapons', 'ammo', 'entries', 'purchases', 'ranges']) {
         const ids = new Set(db[k].map((x) => x.id));
-        inc[k].forEach((x) => { if (x && x.id && !ids.has(x.id)) { db[k].push(x); added++; } });
+        (inc[k] || []).forEach((x) => { if (x && x.id && !ids.has(x.id)) { db[k].push(x); added++; } });
       }
       const dn = new Set(db.drillTemplates.map((d) => d.name));
-      inc.drillTemplates.forEach((d) => { if (d && d.name && !dn.has(d.name)) db.drillTemplates.push(d); });
+      (inc.drillTemplates || []).forEach((d) => { if (d && d.name && !dn.has(d.name)) db.drillTemplates.push(d); });
       saveData();
       toast(`Yhdistetty: ${added} uutta tietuetta`);
     }
@@ -1802,7 +2316,14 @@
     ].map((a) => ({ ...a, notes: '', archived: false, sample: true, createdAt: ts }));
 
     const entries = [];
-    const locs = ['Hyvinkään ampumarata', 'Seuran halli, Vantaa', 'Santahamina', 'Lahden ampumakeskus', 'Kouvolan rata'];
+    const ranges = [
+      { id: 'ex-r1', name: 'Hyvinkään ampumarata', lat: 60.6308, lon: 24.8586, notes: 'Ulkorata' },
+      { id: 'ex-r2', name: 'Seuran halli, Vantaa', lat: 60.2941, lon: 25.0408, notes: 'Sisähalli' },
+      { id: 'ex-r3', name: 'Santahamina', lat: 60.1405, lon: 25.0520, notes: '' },
+      { id: 'ex-r4', name: 'Lahden ampumakeskus', lat: 60.9826, lon: 25.6615, notes: '' },
+      { id: 'ex-r5', name: 'Kouvolan rata', lat: 60.8667, lon: 26.7000, notes: '' }
+    ].map((r) => ({ ...r, archived: false, sample: true, createdAt: ts }));
+    const locs = ranges.map((r) => r.name);
     const ipscNames = ['Kevät-IPSC', 'Hyvinkää Open', 'Seuran IPSC-kisa', 'Pohjola Cup', 'Syys-Classic', 'Tampere Open', 'Kouvola Shoot', 'SM-kilpailu', 'Helsinki Handgun'];
     const sraNames = ['SRA-mestaruus', 'Reserviläiskisa', 'SRA-cup', 'Syysottelu SRA'];
     const notesPool = ['Vedot sujuivat hyvin.', 'Tuuli haittasi.', 'Keskity katseen siirtoon.', 'Liikaa kiirettä lippaanvaihdoissa.', 'Hyvä rytmi koko päivän.', '', '', '', ''];
@@ -1832,7 +2353,14 @@
           if (rnd() < 0.4) drills.push({ name: 'Veto + 1. laukaus', time: round(Math.max(0.85, 1.65 - 0.5 * p + R(-0.1, 0.1)), 2), points: 5, hf: null, distance: 7 });
           if (rnd() < 0.3) drills.push({ name: 'Lippaanvaihto', time: round(Math.max(0.9, 2.1 - 0.6 * p + R(-0.12, 0.12)), 2), points: null, hf: null, distance: 7 });
         }
-        entries.push({ id: id(), type: 'training', date: iso, discipline: disc, weaponId, ammoId, rounds: Math.round(R(6, 30)) * 10, location: pick(locs), notes: pick(notesPool), drills });
+        const locName = pick(locs);
+        const range = ranges.find((r) => r.name === locName);
+        entries.push({
+          id: id(), type: 'training', date: iso, discipline: disc, weaponId, ammoId,
+          rounds: Math.round(R(6, 30)) * 10, location: locName, rangeId: range?.id || null,
+          notes: pick(notesPool), drills,
+          weather: rnd() < 0.45 ? { tempC: round(R(-8, 24), 1), windMs: round(R(0.5, 8), 1), windDir: Math.round(R(0, 359)), source: 'sample' } : null
+        });
       }
       if (rnd() < (m >= 3 && m <= 9 ? 0.035 : 0.006)) {
         const pct = Math.min(97, Math.max(35, 52 + 28 * Math.pow(p, 0.8) + R(-8, 8)));
@@ -1858,14 +2386,18 @@
     }
     // Varmistetaan, että viimeisimmältä kuukaudelta löytyy treeni ja drill.
     const recent = toISO(addDays(today, -2));
-    entries.push({ id: id(), type: 'training', date: recent, discipline: 'IPSC', weaponId: 'ex-w1', ammoId: 'ex-a1', rounds: 200, location: 'Hyvinkään ampumarata', notes: 'Hyvä treeni, Bill Drill parani.',
-      drills: [{ name: 'Bill Drill', time: 2.12, points: 30, hf: round(30 / 2.12, 4), distance: 7 }, { name: 'El Presidente', time: 5.35, points: 58, hf: round(58 / 5.35, 4), distance: 10 }] });
+    entries.push({
+      id: id(), type: 'training', date: recent, discipline: 'IPSC', weaponId: 'ex-w1', ammoId: 'ex-a1', rounds: 200,
+      location: 'Hyvinkään ampumarata', rangeId: 'ex-r1', notes: 'Hyvä treeni, Bill Drill parani.',
+      weather: { tempC: 4.2, windMs: 3.1, windDir: 210, source: 'sample' },
+      drills: [{ name: 'Bill Drill', time: 2.12, points: 30, hf: round(30 / 2.12, 4), distance: 7 }, { name: 'El Presidente', time: 5.35, points: 58, hf: round(58 / 5.35, 4), distance: 10 }]
+    });
     entries.forEach((e) => { e.sample = true; e.stock = null; e.createdAt = ts; e.updatedAt = ts; });
     const purchases = [
       { id: 'ex-p1', ammoId: 'ex-a1', date: toISO(addDays(today, -40)), qty: 1000, note: 'Esimerkkiosto', sample: true },
       { id: 'ex-p2', ammoId: 'ex-a3', date: toISO(addDays(today, -75)), qty: 400, note: 'Esimerkkiosto', sample: true }
     ];
-    return { weapons, ammo, entries, purchases };
+    return { weapons, ammo, entries, purchases, ranges };
   }
 
   async function loadSample() {
@@ -1873,6 +2405,7 @@
     const s = makeSampleData();
     db.weapons.push(...s.weapons);
     db.ammo.push(...s.ammo);
+    db.ranges.push(...s.ranges);
     db.entries.push(...s.entries);
     db.purchases.push(...s.purchases);
     saveData();
@@ -1881,12 +2414,13 @@
   }
 
   async function clearSample() {
-    const ok = await confirmDialog({ title: 'Poistetaanko esimerkkidata?', text: 'Vain esimerkiksi merkityt aseet, patruunat ja kirjaukset poistetaan. Omat tietosi säilyvät.', ok: 'Poista', danger: true });
+    const ok = await confirmDialog({ title: 'Poistetaanko esimerkkidata?', text: 'Vain esimerkiksi merkityt aseet, patruunat, radat ja kirjaukset poistetaan. Omat tietosi säilyvät.', ok: 'Poista', danger: true });
     if (!ok) return;
     db.entries.filter((e) => e.sample).forEach(revertStock);
     db.entries = db.entries.filter((e) => !e.sample);
     db.weapons = db.weapons.filter((w) => !w.sample);
     db.ammo = db.ammo.filter((a) => !a.sample);
+    db.ranges = db.ranges.filter((r) => !r.sample);
     db.purchases = db.purchases.filter((p) => !p.sample);
     ui.exp.selected.clear();
     saveData();
@@ -1895,7 +2429,7 @@
   }
 
   async function wipeAll() {
-    const ok = await confirmDialog({ title: 'Tyhjennetäänkö kaikki tiedot?', text: 'Kaikki kirjaukset, aseet ja patruunat poistetaan tästä laitteesta. Ota ensin varmuuskopio!', ok: 'Tyhjennä', danger: true });
+    const ok = await confirmDialog({ title: 'Tyhjennetäänkö kaikki tiedot?', text: 'Kaikki kirjaukset, aseet, patruunat ja radat poistetaan tästä laitteesta. Ota ensin varmuuskopio!', ok: 'Tyhjennä', danger: true });
     if (!ok) return;
     db = emptyData();
     ui.exp.selected.clear();
@@ -1951,6 +2485,18 @@
     if (t.dataset.actChange === 'toggle-track') {
       $('#stock-wrap').classList.toggle('hidden', !t.checked);
     }
+    if (t.dataset.actChange === 'range-pick' && sheetCtx?.kind === 'entry') {
+      const r = findRange(t.value);
+      if (r) {
+        const form = t.form;
+        if (form?.elements.location && (!form.elements.location.value || activeRanges().some((x) => norm(x.name) === norm(form.elements.location.value)))) {
+          form.elements.location.value = r.name;
+        }
+        if (r.lat != null) writeGeoToForm({ lat: r.lat, lon: r.lon, accuracy: null, fromRange: true });
+        sheetCtx.askedLocation = true;
+        updateLocStatus();
+      }
+    }
     if (t.dataset.autoAmmo && sheetCtx && sheetCtx.kind === 'entry') {
       const form = t.form;
       if (form && form.elements.ammoId && !form.elements.ammoId.value && t.value) {
@@ -1969,6 +2515,7 @@
     reader.onload = () => {
       const text = String(reader.result || '');
       if (kind === 'backup') restoreBackup(text);
+      else if (kind === 'ai-import') runImportParse('diary', text, file.name);
       else runImportParse(kind.replace('csv-', ''), text, file.name);
       input.value = '';
     };
@@ -2068,6 +2615,76 @@
         break;
       }
       case 'ammo-delete': deleteAmmo(sheetCtx?.id); break;
+      case 'new-range': openRangeSheet(null); break;
+      case 'edit-range': openRangeSheet(findRange(id)); break;
+      case 'range-archive': {
+        const r = findRange(sheetCtx?.id);
+        if (r) { r.archived = !r.archived; saveData(); closeSheet(); toast(r.archived ? 'Rata arkistoitu' : 'Rata palautettu'); render(); }
+        break;
+      }
+      case 'range-delete': deleteRange(sheetCtx?.id); break;
+      case 'range-fill-gps': {
+        AmpumaGeo.getPosition().then((pos) => {
+          const form = $('#sheet-form');
+          if (!form) return;
+          form.elements.lat.value = String(pos.lat).replace('.', ',');
+          form.elements.lon.value = String(pos.lon).replace('.', ',');
+          toast('Koordinaatit täytetty');
+        }).catch((err) => toast(err.message || 'Sijaintia ei saatu.', true));
+        break;
+      }
+      case 'use-location': useCurrentLocation({ askWeather: true }); break;
+      case 'fetch-weather': {
+        const form = $('#sheet-form');
+        if (!form) break;
+        let lat = parseNum(form.elements.geoLat?.value);
+        let lon = parseNum(form.elements.geoLon?.value);
+        const rid = form.elements.rangeId?.value;
+        if ((lat == null || lon == null) && rid && findRange(rid)?.lat != null) {
+          lat = findRange(rid).lat; lon = findRange(rid).lon;
+        }
+        if (lat == null || lon == null) {
+          useCurrentLocation({ askWeather: true });
+          break;
+        }
+        fetchWeatherForForm(lat, lon, form.elements.date?.value || todayISO());
+        break;
+      }
+      case 'pick-nearby': {
+        const r = findRange(id);
+        if (r) { applyRangeToForm(r); toast(`Rata: ${r.name}`); }
+        break;
+      }
+      case 'save-as-range': {
+        const g = sheetCtx?.geo;
+        const form = $('#sheet-form');
+        if (!g || !form) { toast('Ei sijaintia tallennettavaksi.', true); break; }
+        let name = (form.elements.location?.value || '').trim();
+        if (!name) name = `Rata ${Number(g.lat).toFixed(3)}, ${Number(g.lon).toFixed(3)}`;
+        const existing = activeRanges().find((r) => norm(r.name) === norm(name));
+        if (existing) {
+          applyRangeToForm(existing);
+          toast('Rata oli jo tallennettu – valittiin se.');
+          break;
+        }
+        const neu = { id: uid(), name, lat: g.lat, lon: g.lon, notes: '', archived: false, createdAt: new Date().toISOString() };
+        db.ranges.push(neu);
+        saveData();
+        const sel = form.elements.rangeId;
+        if (sel) {
+          sel.innerHTML = rangeOptions(neu.id);
+          sel.value = neu.id;
+        }
+        applyRangeToForm(neu);
+        toast(`Rata tallennettu: ${name}`);
+        break;
+      }
+      case 'ai-prompt-copy':
+        copyText(AI_PROMPT_TEXT).then((ok) => toast(ok ? 'Tekoälyohje kopioitu – liitä se ChatGPT/Claudeen tms.' : 'Kopiointi epäonnistui.', !ok));
+        break;
+      case 'ai-prompt-open':
+        window.open('docs/tekoaly-tuontiohje.md', '_blank', 'noopener');
+        break;
       case 'purchase': ev.stopPropagation(); if (sheetCtx) closeSheet(); setTimeout(() => openPurchaseSheet(id), sheetCtx ? 60 : 0); break;
       case 'stats-period': ui.stats.period = el.dataset.v; render(); break;
       case 'drill-metric': ui.stats.drillMetric = el.dataset.v; { const y = window.scrollY; render(); window.scrollTo(0, y); } break;
@@ -2146,6 +2763,17 @@
     db.entries.forEach((e) => { if (e.stock && e.stock.ammoId === id) e.stock = null; });
     db.purchases = db.purchases.filter((p) => p.ammoId !== id);
     saveData(); closeSheet(); toast('Patruuna poistettu'); render();
+  }
+
+  async function deleteRange(id) {
+    const r = findRange(id);
+    if (!r) return;
+    const n = db.entries.filter((e) => e.rangeId === id).length;
+    const ok = await confirmDialog({ title: `Poistetaanko ${r.name}?`, text: n ? `Rataan on liitetty ${n} kirjausta. Kirjaukset säilyvät, rata-viittaus poistuu.` : '', ok: 'Poista', danger: true });
+    if (!ok) return;
+    db.ranges = db.ranges.filter((x) => x.id !== id);
+    db.entries.forEach((e) => { if (e.rangeId === id) e.rangeId = null; });
+    saveData(); closeSheet(); toast('Rata poistettu'); render();
   }
 
   window.addEventListener('hashchange', () => setTab(location.hash.slice(1)));

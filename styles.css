@@ -649,6 +649,49 @@ details.paste { margin-top: 10px; }
 details.paste summary { cursor: pointer; color: var(--accent); font-size: 15px; padding: 6px 2px; }
 details.paste textarea { margin-top: 8px; }
 
+/* ---------- Location & weather ---------- */
+.loc-panel {
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+.loc-panel .loc-status {
+  min-height: 20px;
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.loc-panel .loc-status strong { color: var(--text); }
+.weather-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 650;
+}
+.nearby-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.nearby-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; text-align: left;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface-3);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.nearby-item:active { border-color: var(--accent); }
+.nearby-item .km { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap; }
+.busy { opacity: .65; pointer-events: none; }
+
 .file-btn { position: relative; overflow: hidden; }
 .file-btn input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
 
