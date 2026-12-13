@@ -4,7 +4,8 @@
 
   const STORAGE_KEY = 'ampumapaivakirja';
   const DATA_VERSION = 2;
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.1.1';
+  const APP_URL = 'https://vdy8qdbddj-creator.github.io/Ampumapaivakirja/';
   const NEAR_RANGE_KM = 25;
 
   // ---------------------------------------------------------------------------
@@ -1520,8 +1521,30 @@
     const hasSample = db.entries.some((e) => e.sample) || db.weapons.some((w) => w.sample) || db.ammo.some((a) => a.sample) || db.ranges.some((r) => r.sample);
     let bytes = 0;
     try { bytes = (localStorage.getItem(STORAGE_KEY) || '').length * 2; } catch (e) { /* ei saatavilla */ }
+    const standalone = window.matchMedia('(display-mode: standalone)').matches
+      || window.navigator.standalone === true;
     return `
       <header class="page-head"><div><p class="eyebrow">Jakaminen & tietoturva</p><h1>Vienti</h1></div></header>
+
+      <div class="card">
+        <h3>Asenna puhelimeen</h3>
+        ${standalone
+          ? `<p class="muted small">Sovellus on jo kotinäytöllä. Tiedot tallentuvat tähän laitteeseen – ota säännöllisesti JSON-varmuuskopio alla.</p>`
+          : `<p class="muted small">Lisää Ampumapäiväkirja kotinäyttöön, niin se aukeaa kuin sovellus (toimii myös offline).</p>
+        <p class="small" style="margin:10px 0 6px"><b>iPhone (Safari)</b></p>
+        <ol class="install-steps">
+          <li>Avaa tämä sivu Safarilla.</li>
+          <li>Napauta <b>Jaa</b> (neliö + nuoli).</li>
+          <li>Valitse <b>Lisää Kotinäyttöön</b> → <b>Lisää</b>.</li>
+        </ol>
+        <p class="small" style="margin:12px 0 6px"><b>Android (Chrome)</b></p>
+        <ol class="install-steps">
+          <li>Avaa tämä sivu Chromella.</li>
+          <li>Napauta <b>⋮</b>-valikkoa.</li>
+          <li>Valitse <b>Asenna sovellus</b> tai <b>Lisää aloitusnäyttöön</b>.</li>
+        </ol>
+        <p class="faint small" style="margin:10px 0 0">Julkinen osoite: <a class="inline-link" href="${esc(APP_URL)}">${esc(APP_URL.replace('https://', ''))}</a></p>`}
+      </div>
 
       <div class="card">
         <div class="card-head"><div><h3>Vie treenit arvioitavaksi</h3><p class="muted small" style="margin:2px 0 0">KUAS Sihteeri -vienti: siisti suomenkielinen Markdown-yhteenveto valituista kirjauksista.</p></div></div>

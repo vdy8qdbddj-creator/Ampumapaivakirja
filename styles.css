@@ -695,6 +695,17 @@ details.paste textarea { margin-top: 8px; }
 .file-btn { position: relative; overflow: hidden; }
 .file-btn input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
 
+.install-steps {
+  margin: 0;
+  padding: 0 0 0 1.2em;
+  color: var(--muted);
+  font-size: 14px;
+}
+.install-steps li { margin: 0 0 6px; padding-left: 2px; }
+.install-steps b { color: var(--text); font-weight: 650; }
+.inline-link { color: var(--accent); text-decoration: none; word-break: break-all; }
+.inline-link:active { opacity: .85; }
+
 .info-list { margin: 8px 0 0; padding: 0; list-style: none; }
 .info-list li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: 14px; }
 .info-list li:last-child { border-bottom: 0; }
