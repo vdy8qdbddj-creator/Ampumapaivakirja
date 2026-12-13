@@ -1,5 +1,5 @@
 /* Ampumapäiväkirja – service worker: sovellus toimii täysin offline-tilassa. */
-const CACHE = 'ampumapaivakirja-v1.1.0';
+const CACHE = 'ampumapaivakirja-v1.1.1';
 const ASSETS = [
   './',
   './index.html',
