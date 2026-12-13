@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Ampumapäiväkirja</title>
+  <meta name="description" content="Suomenkielinen ampumapäiväkirja ratatreeneille, IPSC/SRA-kilpailuille ja kuivaharjoittelulle.">
+  <meta name="theme-color" content="#0d0f12">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Ampumapäiväkirja">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main id="view" class="app" tabindex="-1"></main>
+
+  <nav class="tabbar" id="tabbar" aria-label="Päävalikko"></nav>
+
+  <div class="sheet-backdrop" id="sheet-backdrop" data-act="sheet-close"></div>
+  <section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-hidden="true"></section>
+
+  <div class="dialog-backdrop" id="dialog-backdrop">
+    <div class="dialog" id="dialog" role="alertdialog" aria-modal="true"></div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <noscript><p class="noscript">Ampumapäiväkirja tarvitsee JavaScriptin toimiakseen.</p></noscript>
+
+  <script src="charts.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
